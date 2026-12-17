@@ -32,7 +32,7 @@ function nativeMessage(message){
       context=message;
       if(!audioInitialized&&message.audioSettings){const s=message.audioSettings;for(const key of ['sampleRate','bitDepth'])$(key).value=String(s[key]||0);$('volume').value=Math.max(0,Math.min(200,Number(s.volume??100)));updateVolume();$('keepMicActive').checked=s.keepMicActive!==false&&s.keepMicActive!==0;$('forceSend').checked=s.forceSend!==false&&s.forceSend!==0;choose(s.exe||s.targetExe,s.label||s.targetLabel,{save:false});audioInitialized=true;}
       $('contextLabel').textContent=message.connected?`频道 ${message.channelID}`:'尚未连接 TS 频道';$('contextDot').classList.toggle('live',Boolean(message.connected));if(message.version)$('versionLabel').textContent=`LocalAudio ${message.version} · TeamSpeak 内置插件`;break;}
-    case 'apps':apps=(Array.isArray(message.apps)?message.apps:[]).filter(a=>typeof a.exe==='string'&&a.exe).slice(0,1000);$('scanButton').disabled=false;$('scanButton').lastChild.textContent='扫描应用';renderApps();renderPresets();break;
+    case 'apps':if(message.partial)toast('应用过多，只显示部分结果。你也可以手工填写 .exe 名称。');apps=(Array.isArray(message.apps)?message.apps:[]).filter(a=>typeof a.exe==='string'&&a.exe).slice(0,1000);$('scanButton').disabled=false;$('scanButton').lastChild.textContent='扫描应用';renderApps();renderPresets();break;
     case 'audioStatus':audioRunning=Boolean(message.running);audioStatus=String(message.status||'');renderAudio();break;
     case 'denoiseStatus':denoise={model:message.model,strength:message.strength,status:message.status};break;
     case 'error':toast(String(message.message||'操作失败，请查看 TS 日志。'));break;

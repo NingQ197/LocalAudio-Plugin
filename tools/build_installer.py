@@ -1,6 +1,6 @@
 """Build an independent installer from a locally built plugin."""
 from pathlib import Path
-import argparse,hashlib,json,re,shutil,stat,subprocess
+import argparse,hashlib,json,os,re,shutil,stat,subprocess
 R=Path(__file__).resolve().parent.parent
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 UI_NAMES=('index.html','styles.css','app.js')
@@ -33,6 +33,15 @@ def unique_object(pairs):
   result[key]=value
  return result
 
+def release_versions(project=R):
+ cmake=checked_path(Path(project)/'CMakeLists.txt').read_text(encoding='utf-8')
+ core=re.search(r'^project\(LocalAudio\s+VERSION\s+(\d+\.\d+\.\d+)\b',cmake,re.M)
+ if not core:raise RuntimeError('Missing numeric LocalAudio project version')
+ if not re.search(r'^set\(LA_RELEASE_VERSION\s',cmake,re.M):return core[1],core[1]
+ release=re.search(r'^set\(LA_RELEASE_VERSION\s+"(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)"\s*\)$',cmake,re.M)
+ if not release or release[1].split('-',1)[0]!=core[1]:raise RuntimeError('Invalid LocalAudio release version')
+ return core[1],release[1]
+
 def validate_bundle(edition,bundle,project=R):
  """Validate all copied resources before creating the installer stage.
 
@@ -45,11 +54,11 @@ def validate_bundle(edition,bundle,project=R):
  manifest=checked_path(bundle/'release-info.json')
  if manifest.stat().st_size>256*1024:raise RuntimeError('Resource manifest is too large')
  info=json.loads(manifest.read_text(encoding='utf-8'),object_pairs_hook=unique_object)
- cmake=checked_path(project/'CMakeLists.txt').read_text(encoding='utf-8')
- match=re.search(r'project\(LocalAudio\s+VERSION\s+(\d+\.\d+\.\d+)\b',cmake)
- if not match or not isinstance(info,dict) or info.get('version')!=match[1] or info.get('variant')!=edition:
+ numeric,release=release_versions(project)
+ if not isinstance(info,dict) or info.get('version')!=numeric or info.get('variant')!=edition:
   raise RuntimeError('Resource bundle version or edition mismatch')
- if 'installerVersion' in info and info['installerVersion']!=match[1]:raise RuntimeError('Resource installer version mismatch')
+ if info.get('releaseVersion',numeric)!=release:raise RuntimeError('Resource bundle release channel mismatch')
+ if 'installerVersion' in info and info['installerVersion']!=numeric:raise RuntimeError('Resource installer version mismatch')
  if 'screenSharing' in info and info['screenSharing'] is not (edition=='screen'):raise RuntimeError('Resource feature declaration mismatch')
  names=UI_NAMES+(SCREEN_UI_NAMES if edition=='screen' else ())
  entries=info.get('files')
@@ -97,8 +106,9 @@ def copy_bundle(edition,bundle,destination,project=R):
   if sha(target)!=digest:raise RuntimeError('Resource changed while staging installer')
 
 def validate_makensis(executable):
- result=subprocess.run([str(executable),'/VERSION'],check=True,capture_output=True,text=True)
- match=re.fullmatch(r'v(\d+)\.(\d+)(?:\.(\d+))?',result.stdout.strip())
+ result=subprocess.run([str(executable),'/VERSION' if os.name=='nt' else '-VERSION'],check=True,capture_output=True,text=True)
+ # A distro revision identifies downstream packaging, not the upstream NSIS version.
+ match=re.fullmatch(r'v(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9][0-9A-Za-z.+~]*)?',result.stdout.strip())
  if not match or tuple(map(int,match.groups(default='0'))) < (3,13,0):
   raise RuntimeError('NSIS 3.13 or newer is required')
  return result.stdout.strip()
@@ -109,6 +119,7 @@ def main():
   p.add_argument('--'+name,required=True,type=Path if name!='edition' else str)
  a=p.parse_args();assert a.edition in ['audio','screen']
  validate_bundle(a.edition,a.bundle)
+ numeric,release=release_versions(R)
  validate_makensis(a.makensis)
  expected=[(a.webview_installer,'9b0142e22e8daa92855d746ae4d1e9eeef561ccaf67d1dd452165c4af3df3191'),(a.vc_installer,'843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c')]
  for f,h in expected:
@@ -146,9 +157,12 @@ def main():
   backup+='${If} ${FileExists} "$INSTDIR\\plugins\\'+name+'"\n ClearErrors\n Rename "$INSTDIR\\plugins\\'+name+'" "$BackupDir\\'+name+'"\n ${If} ${Errors}\n !include "restore-files.nsh"\n SetErrorLevel 2\n Abort "Cannot back up previous plugin."\n ${EndIf}\n${EndIf}\n'
   restore='${If} ${FileExists} "$BackupDir\\'+name+'"\n Rename "$BackupDir\\'+name+'" "$INSTDIR\\plugins\\'+name+'"\n${EndIf}\n'+restore
  (stage/'backup-files.nsh').write_text(backup,encoding='utf-8');(stage/'restore-files.nsh').write_text(restore,encoding='utf-8')
- def path(x):return str(x.resolve()).replace('/','\\')
+ def path(x):
+  return str(x.resolve()).replace('/','\\') if os.name=='nt' else str(x.resolve())
+ switch='/' if os.name=='nt' else '-'
  label='音频版' if a.edition=='audio' else '屏幕版'
- args=[str(a.makensis),'/V3','/INPUTCHARSET','UTF8','/DOUTPUT_FILE='+path(a.output),'/DPACKAGE_FILES='+path(stage/'package'),'/DCLIENT_CHECK='+path(a.helper),'/DWEBVIEW_PAYLOAD='+path(a.webview_installer),'/DVCREDIST_PAYLOAD='+path(a.vc_installer),'/DEDITION='+label,'/DEDITION_DESCRIPTION=LocalAudio independent plugin',str(stage/'installer.nsi')]
+ options=['V3','INPUTCHARSET','UTF8','DOUTPUT_FILE='+path(a.output),'DPACKAGE_FILES='+path(stage/'package'),'DCLIENT_CHECK='+path(a.helper),'DWEBVIEW_PAYLOAD='+path(a.webview_installer),'DVCREDIST_PAYLOAD='+path(a.vc_installer),'DEDITION='+label,'DLA_VERSION_NUMERIC='+numeric,'DLA_RELEASE_VERSION='+release,'DEDITION_DESCRIPTION=LocalAudio independent plugin']
+ args=[str(a.makensis),*(switch+x if x!='UTF8' else x for x in options),str(stage/'installer.nsi')]
  subprocess.run(args,check=True)
  print('Built',a.output.name,'SHA256',sha(a.output))
 if __name__=='__main__':main()

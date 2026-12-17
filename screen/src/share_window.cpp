@@ -1,4 +1,5 @@
 #include "share_window.h"
+#include "../../shared/web_limits.h"
 #include "share_bridge.h"
 #include "common.h"
 #include "config_dialog.h"
@@ -303,7 +304,7 @@ void CloseShareWindow() {
     if(windowThread.joinable())windowThread.join();
 }
 void ShareWindowPostJson(std::string json) {
-    if(!windowOpen.load()||windowClosing.load()||json.empty()||json.size()>256*1024)return;
+    if(!windowOpen.load()||windowClosing.load()||json.empty()||json.size()>kWebMessageBytes)return;
     bool pcm=json.find("\"type\":\"pcm\"")!=std::string::npos;
     {std::lock_guard<std::mutex> lock(queueMutex);
         // PCM is disposable: cap queue latency/memory rather than stalling capture.

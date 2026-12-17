@@ -1,4 +1,5 @@
 #include "share_window.h"
+#include "../../shared/web_limits.h"
 #include "share_bridge.h"
 #include "common.h"
 #include "config_dialog.h"
@@ -272,7 +273,7 @@ void CloseShareWindow() {
     if(windowThread.joinable())windowThread.join();
 }
 void ShareWindowPostJson(std::string json) {
-    if(!windowOpen.load()||windowClosing.load()||json.empty()||json.size()>256*1024)return;
+    if(!windowOpen.load()||windowClosing.load()||json.empty()||json.size()>kWebMessageBytes)return;
     {std::lock_guard<std::mutex> lock(queueMutex);
         while(!outgoing.empty()&&(outgoing.size()>=128||queueBytes+json.size()>1024*1024)){queueBytes-=outgoing.front().json.size();outgoing.pop_front();}
         queueBytes+=json.size();outgoing.push_back({std::move(json)});}

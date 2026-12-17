@@ -1,6 +1,7 @@
 #include "share_bridge.h"
 #include "common.h"
 #include "app_scanner.h"
+#include "../../shared/app_message.h"
 #include "denoise_engine.h"
 #include "process_loopback.h"
 #include "screen_audio.h"
@@ -217,6 +218,12 @@ bool Network(const Json& input,Json& result) {
             result[name].push_back(url);
         }
     }
+    // A malformed oversized value is not the same as an intentional clear.
+    const auto within=[&](const char* name,size_t limit){
+        auto field=input.find(name);
+        return field==input.end()||(field->is_string()&&field->get_ref<const std::string&>().size()<=limit);
+    };
+    if(!within("turnUsername",1024)||!within("turnCredential",2048))return false;
     auto username=Text(input,"turnUsername",1024),credential=Text(input,"turnCredential",2048);
     if(!username.empty()||!credential.empty()) {
         // Keep user-supplied REST credentials (including their expiry) intact.
@@ -364,7 +371,7 @@ Json Bootstrap() {
             if(c.api.freeMemory)c.api.freeMemory(ids);
         }
     }
-    return {{"type","bootstrap"},{"version","2.5.5"},{"protocolMajor",2},{"connected",c.connected},{"selfID",c.self},{"handler",c.handler},{"channelID",c.channel},
+    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"protocolMajor",2},{"connected",c.connected},{"selfID",c.self},{"handler",c.handler},{"channelID",c.channel},
       {"peers",peers},{"audioSettings",AudioSettings()},{"networkConfig",EffectiveNetwork()}};
 }
 bool TakeBudget(Budget& budget,size_t bytes,size_t packets,size_t maxBytes) {
@@ -441,8 +448,9 @@ void ShareBridgeHandleMessage(const std::string& text) {
     try {
         Json m=Parse(text,256*1024);std::string type=Text(m,"type",64);
         if(type=="ready"||type=="getContext"){Emit(Bootstrap());ShareBridgeTick();}
-        else if(type=="scanApps") {Json apps=Json::array();for(const auto& app:ScanApps())apps.push_back({{"exe",WideToUtf8(app.exe)},{"display",WideToUtf8(app.display)},{"pid",app.pid},{"playing",app.playing},{"icon",app.icon}});Emit({{"type","apps"},{"apps",apps}});}
-        else if(type=="audioStart"||type=="audioSave") {
+        else if(type=="scanApps") {
+            Emit(AppListMessage(ScanApps(),WideToUtf8,QueryAppIcon));
+        } else if(type=="audioStart"||type=="audioSave") {
             auto s=LoadSettings(ConfigPath(L"ts3-localaudio.ini"));std::string exe=Text(m,"exe",260),label=Text(m,"label",512);
             if(exe.empty())exe=Text(m,"targetExe",260);if(label.empty())label=Text(m,"targetLabel",512);
             auto wideExe=ToLower(Utf8ToWide(exe));
@@ -487,7 +495,10 @@ void ShareBridgeHandleMessage(const std::string& text) {
             if(!SaveNetwork(clean,Bool(m,"credentialEdited",false),Text(m,"observedTargetScope",128),&targetChanged)){
                 if(targetChanged){Emit(Bootstrap());Error("中继目标在输入后已变化，请重新输入用户名和密码并保存一次。");}
                 else Error("无法保存网络配置或保护 TURN 凭据");return;
-            }Emit(Bootstrap());
+            }
+            Json saved=Bootstrap();
+            saved["networkSaved"]=true;
+            Emit(saved);
         } else if(type=="shareStopped")StopShare("share-stopped");
     } catch(const std::exception&) {Error("无法处理本地界面请求");}
 }

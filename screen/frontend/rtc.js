@@ -23,15 +23,33 @@ export function turnCredentialStatus(raw={}) {
   // Credential validity is determined by the TURN server, not username syntax.
   return 'valid';
 }
+function requireRelay(n,hasDestination) {
+  if(n.iceTransportPolicy!=='relay')return;
+  if(!hasDestination)throw Error('强制中继需要先配置 TURN 服务器，或连接 TS 以自动获取地址。');
+  if(turnCredentialStatus(n)==='missing')throw Error('仅使用 TURN 中继需要填写服务器生成的用户名和密码。');
+}
+// An empty form URL means “follow TS”. Only the native bridge expands it
+// and binds credentials. Never persist an expanded address as a fixed one.
+export function networkForSave(raw,hasAutomaticTarget) {
+  const n=normalizeNetwork(raw);
+  for(const key of ['turnUrls','stunUrls']){
+    if(n[key].length>8||n[key].some(url=>utf8.encode(url).length>1024))throw Error('每类地址最多 8 项，每项最多 1024 字节。');
+    // The native store compares scheme prefixes case-sensitively.
+    n[key]=n[key].map(url=>url.replace(/^[a-z]+:/i,scheme=>scheme.toLowerCase()));
+  }
+  // Password inputs normally remove newlines. Match a copied server file
+  // even for alternate WebView implementations; preserve spaces verbatim.
+  n.turnCredential=n.turnCredential.replace(/[\r\n]+$/,'');
+  if(utf8.encode(n.turnUsername).length>1024||utf8.encode(n.turnCredential).length>2048)throw Error('中继用户名或密码过长，请检查输入。');
+  requireRelay(n,n.turnUrls.length>0||hasAutomaticTarget);
+  return n;
+}
 export function peerConfiguration(raw) {
   const n=normalizeNetwork(raw),iceServers=[];
   if(n.stunUrls.length)iceServers.push({urls:n.stunUrls});
   const auth=turnCredentialStatus(n);
   if(n.turnUrls.length&&auth==='valid')iceServers.push({urls:n.turnUrls,username:n.turnUsername,credential:n.turnCredential});
-  if(n.iceTransportPolicy==='relay'){
-    if(!n.turnUrls.length)throw Error('强制中继需要先配置 TURN 服务器。');
-    if(auth==='missing')throw Error('仅使用 TURN 中继需要填写服务器生成的用户名和密码。');
-  }
+  requireRelay(n,n.turnUrls.length>0);
   return {iceServers,iceTransportPolicy:n.iceTransportPolicy,bundlePolicy:'max-bundle'};
 }
 export class ShareSession extends EventTarget {
@@ -119,11 +137,21 @@ export class ShareSession extends EventTarget {
   }
   createPeer(r) {
     if(r.pc)return r.pc;
-    const pc=this.peerFactory(peerConfiguration(this.configuration()));r.pc=pc;
+    const config=peerConfiguration(this.configuration());
+    const pc=this.peerFactory(config);r.pc=pc;
+    let quotaReported=false;
+    pc.onicecandidateerror=event=>{
+      if(!this.active(r)||quotaReported||pc.connectionState==='connected'||config.iceTransportPolicy!=='relay')return;
+      if(event.errorCode!==486||!/^turns?:/i.test(event.url||''))return;
+      // A different candidate may still succeed. Don't echo raw error text,
+      // relay addresses or credentials, and don't alter the retry policy.
+      quotaReported=true;
+      this.emit('notice',{message:'有中继返回 486（分配配额不足）。若连接失败，请稍后重试或请管理员检查中继容量。'});
+    };
     pc.onicecandidate=event=>{if(this.active(r)&&r.negotiationID)this.send(r.id,'ice',r.sessionID,{requestID:r.requestID,token:r.token,negotiationID:r.negotiationID,candidate:event.candidate?.toJSON?.()??event.candidate??null});};
     pc.onconnectionstatechange=()=>{
       if(!this.active(r))return;const state=pc.connectionState;
-      if(state==='connected'){r.disconnectedAt=0;r.restartAttempts=0;r.connectedOnce=true;this.joinCooldowns.delete(r.peerUID);}
+      if(state==='connected'){quotaReported=false;r.disconnectedAt=0;r.restartAttempts=0;r.connectedOnce=true;this.joinCooldowns.delete(r.peerUID);}
       if(state==='disconnected')r.disconnectedAt=this.now();
       if(state==='failed')this.restart(r.id);
       this.emit('connection',{id:r.id,name:r.name,role:r.role,state});this.emitRequests();
@@ -277,7 +305,7 @@ export class ShareSession extends EventTarget {
   }
   removeConnection(id,reason='已断开') {
     id=keyOf(id);const r=this.connections.get(id);if(!r)return;this.connections.delete(id);
-    if(r.pc){r.pc.onicecandidate=null;r.pc.ontrack=null;r.pc.onconnectionstatechange=null;r.pc.close();}
+    if(r.pc){r.pc.onicecandidateerror=null;r.pc.onicecandidate=null;r.pc.ontrack=null;r.pc.onconnectionstatechange=null;r.pc.close();}
     for(const t of r.remoteStream?.getTracks()||[])t.stop();r.ice.clear();r.iceMeta.clear();r.iceBytes=0;r.iceCount=0;
     if(r.role==='viewer'&&this.view?.hostID===id){this.view=null;this.emit('viewstop',{reason});}
     this.emitRequests();this.emit('connection',{id,role:r.role,state:'closed',reason});

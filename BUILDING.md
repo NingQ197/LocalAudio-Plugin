@@ -1,6 +1,6 @@
 # 从源码构建
 
-同一套工具可以生成音频版（`audio`）和屏幕版（`screen`）。插件和安装器版本均为 2.5.5。
+同一套工具可以生成音频版（`audio`）和屏幕版（`screen`）。插件与安装器的显示版本来自 CMake 的 LA_RELEASE_VERSION；安装器固定数值版本来自 CMake 项目版本。此分支构建 2.5.6-preview.1。
 
 ## 工具和依赖
 
@@ -60,7 +60,7 @@ cmake --build build/audio
 if ((Get-FileHash .\nsis-3.13.zip -Algorithm SHA256).Hash -ne 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') { throw 'NSIS archive hash mismatch' }
 ```
 
-安装器构建脚本要求 NSIS 3.13 或更新版本；升级工具链时应核对上游发布信息和包哈希。
+安装器构建脚本要求 NSIS 3.13 或更新版本；升级工具链时应核对上游发布信息和包哈希。Linux 上可用已验证的原生 NSIS 3.13+ 交叉打包同一脚本；这不代替 Windows 原生安装验证。
 
 从微软官方渠道取得 x64 WebView2 与 VC++ 离线安装程序。脚本中的 SHA256 固定依赖版本；升级依赖时应同步更新哈希。
 
@@ -68,7 +68,7 @@ if ((Get-FileHash .\nsis-3.13.zip -Algorithm SHA256).Hash -ne 'BA63DFFC4410EE891
 .\.venv\Scripts\python.exe tools/build_installer.py --edition audio --bundle build/bundle-audio --dll build/audio/ts3localaudio.dll --helper build/audio/client-check.exe --webview-installer <official-WebView2-offline.exe> --vc-installer <official-vc_redist.x64.exe> --makensis <NSIS-3.13-makensis.exe> --output <LocalAudio-Audio.exe>
 ```
 
-安装器面向 Windows 10 21H2（19044）及更新的 64 位系统。DLL 与资源目录必须成套部署；资源目录中的 `release-info.json` 记录本次构建文件的哈希。
+安装器要求 Windows 10 21H2（19044）及更新的 64 位系统。该门槛只表示允许安装，不保证每个系统补丁版本都能按应用采集；预览版的 Windows 原生兼容性仍待验证。DLL 与资源目录必须成套部署；资源目录中的 `release-info.json` 记录本次构建文件的哈希。
 
 打包前会校验资源清单中的版本和 edition，以及 UI、降噪运行库、许可和 Loader 的文件集合与哈希。音频版拒绝屏幕版资源或多余文件；明文和加密 UI 不能混用。升级清理清单仍保留旧屏幕资源路径，便于从屏幕版切换到音频版。
 

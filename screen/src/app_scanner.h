@@ -20,7 +20,6 @@ struct AppEntry {
     DWORD pid = 0;        /* 扫描到的代表进程 id */
     bool playing = false; /* 当前是否有活动音频会话（不等于实际音量非零） */
     bool hasWindow = false;
-    std::string icon;     /* 程序原始图标的 PNG data URL；读取失败则为空 */
 };
 
 struct Preset {
@@ -41,9 +40,8 @@ bool FindPidByExe(const std::wstring& exeLower, DWORD* pidOut);
 std::wstring QueryAppDisplayName(const std::wstring& exePath);
 
 /* 只读取可执行文件的图标资源，不运行目标程序，不向前端暴露文件路径。 */
-std::string QueryAppIcon(const std::wstring& exePath);
+std::string QueryAppIcon(DWORD pid);
 
-bool PidAlive(DWORD pid);
 std::wstring PidExeName(DWORD pid);
 
 } // namespace la

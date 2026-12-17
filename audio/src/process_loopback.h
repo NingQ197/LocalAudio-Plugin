@@ -31,7 +31,6 @@ public:
     static CaptureController& Get();
 
     void ApplySettings(const Settings& settings); /* 音量/目标/开关 */
-    void SetTarget(const std::wstring& exe, const std::wstring& label);
     bool Start();
     void Stop();
     bool Running() const { return running_.load(); }
@@ -53,7 +52,7 @@ private:
     HANDLE wake_ = nullptr;
 
     std::mutex mutex_;
-    std::atomic<int> sampleRate_{48000}, bitDepth_{16};
+    int sampleRate_=48000, bitDepth_=16; // guarded by mutex_ with the target
     std::wstring exe_;
     std::wstring label_;
 };

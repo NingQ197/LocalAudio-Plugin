@@ -1,9 +1,9 @@
 #include "process_loopback.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <vector>
+#include "../../shared/capture_pcm.h"
+#include "../../shared/capture_watch.h"
 
 #include <audioclient.h>
 #include <mmreg.h>
@@ -118,10 +118,11 @@ class ProcessLoopbackSession {
 public:
     ~ProcessLoopbackSession() { Close(); }
 
-    bool Open(DWORD pid, std::wstring* error, bool excludeTree = false, int rate = 48000, int bits = 16);
+    bool Open(DWORD pid, std::wstring* error, const std::atomic<bool>& stop,
+              const std::atomic<bool>* retarget, bool excludeTree = false, int rate = 48000, int bits = 16);
     void Close();
     bool Pump(SpscRing& ring);
-    void WaitForSamples() const { if (sampleReady_) WaitForSingleObject(sampleReady_, 20); }
+    bool WaitForSamples() const { return watch_.waitForSamples(sampleReady_); }
 
 private:
     void Feed(const BYTE* data, UINT32 frames, SpscRing& ring);
@@ -130,14 +131,24 @@ private:
     IAudioCaptureClient* capture_ = nullptr;
     HANDLE sampleReady_ = nullptr;
     int rate_=48000, bits_=16;
-    double phase_=0, previousSample_=0;
-    std::vector<int16_t> pcm_;
+    CapturePcm converter_;
+    CaptureWatch watch_;
 };
 
-bool ProcessLoopbackSession::Open(DWORD pid, std::wstring* error, bool excludeTree, int rate, int bits)
+bool ProcessLoopbackSession::Open(DWORD pid, std::wstring* error, const std::atomic<bool>& stop,
+                                  const std::atomic<bool>* retarget, bool excludeTree, int rate, int bits)
 {
-    Close(); rate_=rate; bits_=bits; phase_=0; previousSample_=0;
+    Close();
+    if (!converter_.configure(rate,bits)) {
+        if (error) *error = L"不支持的音频格式";
+        return false;
+    }
+    rate_=rate; bits_=bits;
 
+    if (!watch_.open(pid)) {
+        if (error) *error = L"目标应用已退出或无法访问";
+        return false;
+    }
     if (!PinActivationModule()) {
         if (error) *error = L"无法保护异步音频模块的生命周期";
         return false;
@@ -156,7 +167,7 @@ bool ProcessLoopbackSession::Open(DWORD pid, std::wstring* error, bool excludeTr
         if (error) *error = L"激活进程环回失败（此系统可能不支持按进程采集） " + HresultText(hr);
         return false;
     }
-    DWORD wait = WaitForSingleObject(handler->Event(), 5000);
+    DWORD wait = watch_.waitForActivation(handler->Event(),stop,retarget);
     handler->Release();
     if (wait != WAIT_OBJECT_0) {
         operation->Release();
@@ -247,32 +258,14 @@ void ProcessLoopbackSession::Close()
         CloseHandle(sampleReady_);
         sampleReady_ = nullptr;
     }
-    pcm_.clear();
+    watch_.close();
 }
 
 void ProcessLoopbackSession::Feed(const BYTE* data, UINT32 frames, SpscRing& ring)
 {
-    // Convert requested signed integer capture PCM to TS3's 48 kHz/s16 mono.
-    const int bytes=bits_/8;
-    auto sample=[&](UINT32 frame,int channel) -> double {
-        if(!data)return 0;
-        const BYTE* s=data+(frame*2+channel)*bytes;
-        int32_t value=0;
-        if(bits_==16) { int16_t v; memcpy(&v,s,2); value=v; }
-        else if(bits_==24) { value=s[0]|(s[1]<<8)|(s[2]<<16); if(value&0x800000)value-=0x1000000; value/=256; }
-        else { memcpy(&value,s,4); value/=65536; }
-        return value;
-    };
-    pcm_.clear();
-    auto mono=[&](int frame){return frame<0?previousSample_:(sample(frame,0)+sample(frame,1))/2;};
-    while(phase_<static_cast<double>(frames)-1) {
-        int f=static_cast<int>(std::floor(phase_)); double fraction=phase_-f;
-        pcm_.push_back(static_cast<int16_t>(mono(f)*(1-fraction)+mono(f+1)*fraction));
-        phase_+=static_cast<double>(rate_)/48000;
-    }
-    if(frames)previousSample_=mono(frames-1);
-    phase_-=frames;
-    if(!pcm_.empty())ring.write(pcm_.data(),pcm_.size());
+    converter_.feed(data,frames,[&](const int16_t* pcm,size_t count) {
+        ring.write(pcm,count);
+    });
 }
 
 bool ProcessLoopbackSession::Pump(SpscRing& ring)
@@ -293,6 +286,8 @@ bool ProcessLoopbackSession::Pump(SpscRing& ring)
         if (FAILED(capture_->GetBuffer(&data, &frames, &flags, nullptr, nullptr)))
             return false;
 
+        // A device gap must not leak filter history from the previous segment.
+        if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) converter_.reset();
         if (frames > 0) {
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
                 Feed(nullptr, frames, ring);
@@ -318,7 +313,7 @@ bool RunProcessAudioCapture(DWORD pid, bool excludeTree, const std::atomic<bool>
     }
     struct ComCleanup { ~ComCleanup() { CoUninitialize(); } } cleanup;
     ProcessLoopbackSession capture;
-    if (!capture.Open(pid, error, excludeTree)) return false;
+    if (!capture.Open(pid, error, stop, nullptr, excludeTree)) return false;
     SpscRing queue(16384);
     int16_t frame[960];
     try {
@@ -332,7 +327,10 @@ bool RunProcessAudioCapture(DWORD pid, bool excludeTree, const std::atomic<bool>
                 if (!count) break;
                 if (sink) sink(frame, count);
             }
-            capture.WaitForSamples();
+            if (!capture.WaitForSamples()) {
+                if (error) *error = L"共享音频应用已退出或无法继续采集，请重新开始共享";
+                return false;
+            }
         }
     } catch (const std::exception&) {
         if (error) *error = L"共享音频输出失败，已停止采集";
@@ -359,25 +357,20 @@ CaptureController::~CaptureController()
 void CaptureController::ApplySettings(const Settings& settings)
 {
     int rate=settings.sampleRate?settings.sampleRate:48000, bits=settings.bitDepth?settings.bitDepth:16;
-    if(sampleRate_.exchange(rate)!=rate || bitDepth_.load()!=bits)retarget_.store(true);
-    bitDepth_.store(bits);
     float gain = (float)settings.volume / 100.0f;
     State().gain.store(gain);
     State().forceSend.store(settings.forceSend);
     State().keepMicActive.store(settings.keepMicActive);
-    SetTarget(settings.targetExe, settings.targetLabel);
-}
-
-void CaptureController::SetTarget(const std::wstring& exe, const std::wstring& label)
-{
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (exe_ == exe)
+        label_=settings.targetLabel;
+        if (exe_==settings.targetExe && sampleRate_==rate && bitDepth_==bits)
             return;
-        exe_ = exe;
-        label_ = label;
+        exe_=settings.targetExe;
+        sampleRate_=rate;
+        bitDepth_=bits;
+        retarget_.store(true);
     }
-    retarget_.store(true);
     std::lock_guard<std::mutex> lifecycleGuard(lifecycleMutex_);
     if (wake_)
         SetEvent(wake_);
@@ -445,13 +438,15 @@ void CaptureController::ThreadMain()
     ProcessLoopbackSession session;
 
     while (!stop_.load()) {
-        retarget_.store(false);
-
         std::wstring exe, label;
+        int rate, bits;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            retarget_.store(false);
             exe = exe_;
             label = label_;
+            rate = sampleRate_;
+            bits = bitDepth_;
         }
 
         if (exe.empty()) {
@@ -468,13 +463,19 @@ void CaptureController::ThreadMain()
         }
 
         std::wstring error;
-        if (!session.Open(pid, &error, false, sampleRate_.load(), bitDepth_.load())) {
+        if (!session.Open(pid, &error, stop_, &retarget_, false, rate, bits)) {
+            session.Close();
+            if (stop_.load() || retarget_.load()) continue;
             Log("open process loopback failed: %ls", error.c_str());
             State().SetStatus(L"采集失败：" + error);
             WaitWake(1500);
             continue;
         }
 
+        if (stop_.load() || retarget_.load()) {
+            session.Close();
+            continue;
+        }
         const std::wstring targetStatus = label + L"（PID " + std::to_wstring(pid) + L"）";
         State().lastCallbackTick.store(0, std::memory_order_relaxed);
         State().lastMixedTick.store(0, std::memory_order_relaxed);
@@ -511,11 +512,7 @@ void CaptureController::ThreadMain()
                     State().SetStatus(L"正在采集 " + targetStatus + L"\r\nTS3 音频回调活跃，正在等待应用音频数据。");
                 }
             }
-            if (!PidAlive(pid)) {
-                lost = false;
-                break;
-            }
-            session.WaitForSamples();
+            if (!session.WaitForSamples()) break;
         }
 
         State().mixing.store(false);

@@ -72,6 +72,16 @@ class BundleTests(unittest.TestCase):
  def test_stale_version(self):
   self.info['version']='1.2.2';self.save();self.rejected()
 
+ def test_preview_channel_requires_matching_bundle(self):
+  (self.project/'CMakeLists.txt').write_text('project(LocalAudio VERSION 1.2.3 LANGUAGES C CXX)\nset(LA_RELEASE_VERSION "1.2.3-preview.1")\n',encoding='utf-8')
+  self.rejected()
+  self.info['releaseVersion']='1.2.3-preview.2';self.save();self.rejected()
+  self.info['releaseVersion']='1.2.3-preview.1';self.save();self.validate()
+
+ def test_preview_must_keep_numeric_version(self):
+  (self.project/'CMakeLists.txt').write_text('project(LocalAudio VERSION 1.2.3 LANGUAGES C CXX)\nset(LA_RELEASE_VERSION "1.2.4-preview.1")\n',encoding='utf-8')
+  self.rejected()
+
  def test_stale_installer_version(self):
   self.info['installerVersion']='1.2.2';self.save();self.rejected()
 

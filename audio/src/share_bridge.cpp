@@ -1,6 +1,7 @@
 #include "share_bridge.h"
 #include "common.h"
 #include "app_scanner.h"
+#include "../../shared/app_message.h"
 #include "denoise_engine.h"
 #include "process_loopback.h"
 #include "settings.h"
@@ -45,7 +46,7 @@ Json Bootstrap(){
     if(connected&&api.getClientID)api.getClientID(handler,&self);
     if(connected&&self&&api.getChannelOfClient)api.getChannelOfClient(handler,self,&channel);
     connected=connected&&self&&channel;
-    return {{"type","bootstrap"},{"version","2.5.5"},{"features",{"music","ai-denoise"}},{"connected",connected},{"selfID",self},{"handler",handler},{"channelID",channel},{"audioSettings",AudioSettings()}};
+    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"features",{"music","ai-denoise"}},{"connected",connected},{"selfID",self},{"handler",handler},{"channelID",channel},{"audioSettings",AudioSettings()}};
 }
 bool Changed(std::string& previous,const Json& value){std::lock_guard<std::mutex> lock(bridgeMutex);auto text=value.dump();if(text==previous)return false;previous=std::move(text);return true;}
 }
@@ -69,10 +70,9 @@ void ShareBridgeHandleMessage(const std::string& text){
         if(!message.is_object())throw std::runtime_error("expected object");
         const auto type=Text(message,"type",64);
         if(type=="ready"||type=="getContext"){Emit(Bootstrap());ShareBridgeTick();}
-        else if(type=="scanApps"){
-            auto apps=Json::array();for(const auto& app:ScanApps())apps.push_back({{"exe",WideToUtf8(app.exe)},{"display",WideToUtf8(app.display)},{"pid",app.pid},{"playing",app.playing},{"icon",app.icon}});
-            Emit({{"type","apps"},{"apps",apps}});
-        }else if(type=="audioSave"||type=="audioStart"){
+        else if(type=="scanApps") {
+            Emit(AppListMessage(ScanApps(),WideToUtf8,QueryAppIcon));
+        } else if(type=="audioSave"||type=="audioStart"){
             const auto path=ConfigPath();auto settings=LoadSettings(path);
             auto exe=Text(message,"exe",1040),label=Text(message,"label",2048);
             if(exe.empty())exe=Text(message,"targetExe",1040);if(label.empty())label=Text(message,"targetLabel",2048);

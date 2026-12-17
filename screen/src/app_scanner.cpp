@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
@@ -216,9 +217,7 @@ std::vector<AppEntry> ScanApps()
     for (auto& kv : found) {
         if (kv.second.pid == self || kv.second.exe == L"ts3client_win64.exe" || kv.second.exe == L"ts3client_win32.exe")
             continue;
-        // Extract once per deduplicated application, not once per window/session.
-        kv.second.icon = QueryAppIcon(QueryProcessPath(kv.second.pid));
-        result.push_back(kv.second);
+        result.push_back(std::move(kv.second));
     }
 
     std::stable_sort(result.begin(), result.end(), [](const AppEntry& a, const AppEntry& b) {
@@ -328,8 +327,9 @@ std::wstring QueryAppDisplayName(const std::wstring& exePath)
     return result;
 }
 
-std::string QueryAppIcon(const std::wstring& exePath)
+std::string QueryAppIcon(DWORD pid)
 {
+    const auto exePath = QueryProcessPath(pid);
     // Never ask the shell for a generic association icon or a network resource.
     // A missing/inaccessible executable is represented honestly by an empty icon.
     if (exePath.size() < 3 || exePath[1] != L':' ||
@@ -378,16 +378,6 @@ std::string QueryAppIcon(const std::wstring& exePath)
     }
     DestroyIcon(icon);
     return result;
-}
-
-bool PidAlive(DWORD pid)
-{
-    HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc)
-        return false;
-    bool alive = WaitForSingleObject(proc, 0) == WAIT_TIMEOUT;
-    CloseHandle(proc);
-    return alive;
 }
 
 std::wstring PidExeName(DWORD pid)

@@ -1,4 +1,4 @@
-import {ShareSession,normalizeNetwork,peerConfiguration,turnCredentialStatus} from './rtc.js';
+import {ShareSession,normalizeNetwork,networkForSave,peerConfiguration,turnCredentialStatus} from './rtc.js';
 import {PcmPipeline} from './pcm.js';
 const $=id=>document.getElementById(id);
 // Original icons extracted from vendor-signed executables; see docs/app-icons-provenance.json.
@@ -99,11 +99,18 @@ async function nativeMessage(message){
   switch(message.type){
     case 'bootstrap':{
       const previousNetworkTarget=networkTarget(network,automaticTurn);context={...context,...message,peers:Array.isArray(message.peers)?message.peers:[]};session.updateContext(context);network=normalizeNetwork(message.networkConfig||network);automaticStun=Boolean(message.networkConfig?.automaticStun);automaticTurn=Boolean(message.networkConfig?.automaticTurn);const observed=String(message.networkConfig?.observedTargetScope||'');networkObservedScope=/^turn-scope-v1:[a-f0-9]{64}$/.test(observed)?observed:'';
+      if(message.networkSaved){
+        $('networkDialog').close();
+        if(!network.credentialScopeInvalid){
+          const skipped=turnCredentialStatus(network)==='missing'&&(network.turnUrls.length||automaticTurn);
+          toast(skipped?'未填写 TURN 凭据；当前优先直连模式会跳过中继并尝试 P2P。':'设置已保存，新的网络参数会用于下一次连接。');
+        }
+      }
       const destination=networkTarget(network,automaticTurn);if($('networkDialog').open&&previousNetworkTarget!==destination){$('turnUsername').value='';$('turnCredential').value='';networkCredentialsEdited=false;}
       if(network.credentialScopeInvalid){const notice=destination+':'+String(network.credentialScopeReason||'');if(notice!==lastCredentialScopeNotice)toast('中继目标已变化或旧凭据尚未绑定地址，请重新输入用户名和密码并保存一次。');lastCredentialScopeNotice=notice;}else lastCredentialScopeNotice='';
       if(!audioInitialized&&message.audioSettings){const s=message.audioSettings;for(const key of ['sampleRate','bitDepth'])$(key).value=String(s[key]||0);$('volume').value=Math.max(0,Math.min(200,Number(s.volume??100)));updateVolume();$('keepMicActive').checked=s.keepMicActive!==false&&s.keepMicActive!==0;$('forceSend').checked=s.forceSend!==false&&s.forceSend!==0;choose(s.exe||s.targetExe,s.label||s.targetLabel,{save:false});audioInitialized=true;}
       const connected=session.connected();$('contextLabel').textContent=connected?`频道 ${context.channelID} · 同频道另有 ${context.peers.length} 人`:'尚未连接 TS 频道';$('contextDot').classList.toggle('live',connected);if(message.version)$('versionLabel').textContent=`LocalAudio ${message.version} · TeamSpeak 内置插件`;if(!$('networkDialog').open)fillNetwork();renderScreenControls();break;}
-    case 'apps':apps=(Array.isArray(message.apps)?message.apps:[]).filter(a=>typeof a.exe==='string'&&a.exe).slice(0,1000);$('scanButton').disabled=false;$('scanButton').lastChild.textContent='扫描应用';renderApps();renderPresets();renderScreenApps();break;
+    case 'apps':if(message.partial)toast('应用过多，只显示部分结果。你也可以手工填写 .exe 名称。');apps=(Array.isArray(message.apps)?message.apps:[]).filter(a=>typeof a.exe==='string'&&a.exe).slice(0,1000);$('scanButton').disabled=false;$('scanButton').lastChild.textContent='扫描应用';renderApps();renderPresets();renderScreenApps();break;
     case 'audioStatus':audioRunning=Boolean(message.running);audioStatus=String(message.status||'');renderAudio();break;
     case 'screenAudioStatus':screenAudioStatus=String(message.status||'');if(session.host?.audio){$('pcmDot').className=`status-dot ${message.running?'live':'warn'}`;if(!pipeline?.lastPacket||performance.now()-pipeline.lastPacket>1500)$('pcmStatus').textContent=screenAudioStatus||'等待音频数据…';}break;
     case 'stopScreenShare':session.stopHost('声音转播已开始，屏幕共享已停止');break;
@@ -125,7 +132,11 @@ $('turnUrls').addEventListener('input',event=>{if(event.isTrusted){$('turnUserna
 $('networkButton').addEventListener('click',()=>{fillNetwork();$('networkDialog').showModal();});$('networkForm').addEventListener('submit',event=>{
   if(event.submitter?.value!=='save')return;event.preventDefault();const raw={};for(const id of ['stunUrls','turnUrls','turnUsername','turnCredential','iceTransportPolicy','maxViewers'])raw[id]=$(id).value;
   const parts=value=>String(value).split(/[\s,]+/).filter(Boolean);if(parts(raw.stunUrls).some(x=>!/^stuns?:[^\s]+$/i.test(x))||parts(raw.turnUrls).some(x=>!/^turns?:[^\s]+$/i.test(x))){toast('请填写有效的 stun:、turn: 或 turns: 地址。');return;}
-  try{const next=normalizeNetwork(raw);peerConfiguration(next);network=next;post('saveNetworkConfig',{config:network,credentialEdited:networkCredentialsEdited,observedTargetScope:networkObservedScope});$('networkDialog').close();const auth=turnCredentialStatus(next);const hasTurn=next.turnUrls.length>0||automaticTurn;const message=hasTurn&&auth==='missing'?'未填写 TURN 凭据；当前优先直连模式会跳过中继并尝试 P2P。':'设置已保存，新的网络参数会用于下一次连接。';toast(message);}catch(e){toast(e.message);}
+  try{
+    const config=networkForSave(raw,Boolean(network.automaticHost&&networkObservedScope));
+    post('saveNetworkConfig',{config,credentialEdited:networkCredentialsEdited,observedTargetScope:networkObservedScope});
+    // Keep the current config in use until the native bridge confirms the write.
+  }catch(e){toast(e.message);}
 });
 $('diagnosticButton').addEventListener('click',()=>{$('diagnosticText').textContent=JSON.stringify({connected:session.connected(),channelID:context.channelID,channelPeers:context.peers.length,audio:{running:audioRunning,status:audioStatus},screen:{hosting:Boolean(session.host),viewing:Boolean(session.view),audioStatus:screenAudioStatus,pcmPackets:pipeline?.packets||0},network:{stunServers:network.stunUrls.length,turnServers:turnCredentialStatus(network)==='valid'?network.turnUrls.length:0,turnConfiguredServers:network.turnUrls.length,turnCredentialStatus:turnCredentialStatus(network),policy:network.iceTransportPolicy,maxViewers:network.maxViewers},connections:stats},null,2);$('diagnosticDialog').showModal();});$('closeDiagnostic').addEventListener('click',()=>$('diagnosticDialog').close());
 session.addEventListener('hosts',event=>renderHosts(event.detail.hosts));session.addEventListener('requests',event=>renderRequests(event.detail));session.addEventListener('host',()=>{renderScreenControls();renderRequests();});session.addEventListener('hoststop',event=>{stopScreenAudio();resetStage(event.detail.reason);});session.addEventListener('viewstate',event=>{$('screenState').textContent=({requested:'正在连接屏幕共享…',approved:'正在建立音视频连接…',restarting:'正在重新建立连接…'})[event.detail.state]||event.detail.state;renderScreenControls();});
