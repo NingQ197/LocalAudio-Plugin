@@ -339,6 +339,15 @@ bool InitializeDenoise(const std::wstring& runtime,int model,int strength){
 }
 void ShutdownDenoise(){if(!control)return;control->stopping=true;SetEvent(control->wake);if(control->worker.joinable())control->worker.join();control.reset();}
 DenoiseConfig GetDenoiseConfig(){return control?DenoiseConfig{control->model.load(),control->strength.load()}:DenoiseConfig{};}
+DenoiseMeter DenoiseMeterSnapshot(uint64_t handler,int channels) noexcept {
+    auto* c=control.get();
+    if(c && handler)for(const auto& p:c->ports){
+        if(p.handler.load(std::memory_order_relaxed)!=handler||p.channels!=channels)continue;
+        const int loaded=p.loadedChannels.load(std::memory_order_relaxed)==channels?p.loadedModel.load(std::memory_order_relaxed):0;
+        return {loaded,p.wetMix*100/kFadeFrames};
+    }
+    return {};
+}
 bool SetDenoiseConfig(int model,int strength){
     if(!control||model<0||model>3||strength<0||strength>100)return false;
     const int old=control->model.exchange(model);

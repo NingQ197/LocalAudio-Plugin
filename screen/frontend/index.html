@@ -149,6 +149,11 @@
                 </div>
               </div>
 
+              <details class="advanced">
+                <summary>说话时共享声音忽大忽小？</summary>
+                <p class="fader-help" id="levelingHint">连接频道后可查看当前编码。</p>
+                <p class="fader-help">如果只有听众听到音量起伏，可让听众在 TS「工具 → 选项 → 播放」暂时关闭“自动语音音量均衡”（Automatic voice volume leveling）对比。插件不会修改任何人的设置。</p>
+              </details>
               <!-- 混音与发送保护设置 -->
               <details class="advanced">
                 <summary>
@@ -157,11 +162,11 @@
                 <div class="options-content">
                   <label class="check">
                     <input type="checkbox" id="keepMicActive" checked>
-                    <span>保留麦克风原声通道<small>音乐与个人连麦声实时混合输出</small></span>
+                    <span>保留麦克风原声通道<small>应用有声音时保持语音通道；暂停后还原按键说话或语音激活</small></span>
                   </label>
                   <label class="check">
                     <input type="checkbox" id="forceSend" checked>
-                    <span>持续发送混音数据<small>客户端静音不受影响</small></span>
+                    <span>发送有声音的应用帧<small>无声时不强制发送，客户端静音不受影响</small></span>
                   </label>
                 </div>
               </details>

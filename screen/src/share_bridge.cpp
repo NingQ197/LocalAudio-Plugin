@@ -359,6 +359,7 @@ Json AudioSettings() {
 }
 Json Bootstrap() {
     Context c=Current();Json peers=Json::array();
+    int codec=-1; if(c.connected&&c.api.getChannelVariableAsInt&&c.api.getChannelVariableAsInt(c.handler,c.channel,CHANNEL_CODEC,&codec)!=ERROR_ok)codec=-1;
     if(c.connected&&c.api.getChannelClientList) {
         anyID* ids=nullptr;
         if(c.api.getChannelClientList(c.handler,c.channel,&ids)==ERROR_ok&&ids) {
@@ -371,7 +372,7 @@ Json Bootstrap() {
             if(c.api.freeMemory)c.api.freeMemory(ids);
         }
     }
-    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"protocolMajor",2},{"connected",c.connected},{"selfID",c.self},{"handler",c.handler},{"channelID",c.channel},
+    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"protocolMajor",2},{"connected",c.connected},{"selfID",c.self},{"handler",c.handler},{"channelID",c.channel},{"channelCodec",codec},
       {"peers",peers},{"audioSettings",AudioSettings()},{"networkConfig",EffectiveNetwork()}};
 }
 bool TakeBudget(Budget& budget,size_t bytes,size_t packets,size_t maxBytes) {

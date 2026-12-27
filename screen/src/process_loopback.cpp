@@ -121,11 +121,11 @@ public:
     bool Open(DWORD pid, std::wstring* error, const std::atomic<bool>& stop,
               const std::atomic<bool>* retarget, bool excludeTree = false, int rate = 48000, int bits = 16);
     void Close();
-    bool Pump(SpscRing& ring);
+    bool Pump(SpscRing& ring, SharedMusicActivity* activity=nullptr);
     bool WaitForSamples() const { return watch_.waitForSamples(sampleReady_); }
 
 private:
-    void Feed(const BYTE* data, UINT32 frames, SpscRing& ring);
+    void Feed(const BYTE* data, UINT32 frames, SpscRing& ring, SharedMusicActivity* activity);
 
     IAudioClient* client_ = nullptr;
     IAudioCaptureClient* capture_ = nullptr;
@@ -261,14 +261,15 @@ void ProcessLoopbackSession::Close()
     watch_.close();
 }
 
-void ProcessLoopbackSession::Feed(const BYTE* data, UINT32 frames, SpscRing& ring)
+void ProcessLoopbackSession::Feed(const BYTE* data, UINT32 frames, SpscRing& ring, SharedMusicActivity* activity)
 {
     converter_.feed(data,frames,[&](const int16_t* pcm,size_t count) {
+        if (activity) activity->observe(pcm,count,State().gain.load(std::memory_order_relaxed),GetTickCount64());
         ring.write(pcm,count);
     });
 }
 
-bool ProcessLoopbackSession::Pump(SpscRing& ring)
+bool ProcessLoopbackSession::Pump(SpscRing& ring, SharedMusicActivity* activity)
 {
     if (!capture_)
         return false;
@@ -290,9 +291,9 @@ bool ProcessLoopbackSession::Pump(SpscRing& ring)
         if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) converter_.reset();
         if (frames > 0) {
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
-                Feed(nullptr, frames, ring);
+                Feed(nullptr, frames, ring, activity);
             } else {
-                Feed(data, frames, ring);
+                Feed(data, frames, ring, activity);
             }
         }
         if (FAILED(capture_->ReleaseBuffer(frames)))
@@ -486,15 +487,18 @@ void CaptureController::ThreadMain()
 
         DWORD lastTick = GetTickCount();
         DWORD lastPrune = lastTick;
+        bool wasAudible = false;
         bool lost = false;
 
         while (!stop_.load() && !retarget_.load()) {
-            if (!session.Pump(State().ring)) {
+            if (!session.Pump(State().ring, &State().programActivity)) {
                 lost = true;
                 break;
             }
             DWORD now = GetTickCount();
-            if (now - lastTick >= 400) {
+            const bool audible = State().gain.load(std::memory_order_relaxed)>0 && State().programActivity.active(GetTickCount64());
+            if (audible!=wasAudible || now - lastTick >= 400) {
+                wasAudible=audible;
                 lastTick = now;
                 Ts3TransmitHoldTick();
             }

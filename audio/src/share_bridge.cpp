@@ -46,7 +46,8 @@ Json Bootstrap(){
     if(connected&&api.getClientID)api.getClientID(handler,&self);
     if(connected&&self&&api.getChannelOfClient)api.getChannelOfClient(handler,self,&channel);
     connected=connected&&self&&channel;
-    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"features",{"music","ai-denoise"}},{"connected",connected},{"selfID",self},{"handler",handler},{"channelID",channel},{"audioSettings",AudioSettings()}};
+    int codec=-1; if(connected&&api.getChannelVariableAsInt&&api.getChannelVariableAsInt(handler,channel,CHANNEL_CODEC,&codec)!=ERROR_ok)codec=-1;
+    return {{"type","bootstrap"},{"version",LA_RELEASE_VERSION},{"features",{"music","ai-denoise"}},{"connected",connected},{"selfID",self},{"handler",handler},{"channelID",channel},{"channelCodec",codec},{"audioSettings",AudioSettings()}};
 }
 bool Changed(std::string& previous,const Json& value){std::lock_guard<std::mutex> lock(bridgeMutex);auto text=value.dump();if(text==previous)return false;previous=std::move(text);return true;}
 }

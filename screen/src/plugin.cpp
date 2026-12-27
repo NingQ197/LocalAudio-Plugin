@@ -34,6 +34,7 @@
 #include "ts3_bridge.h"
 #include "share_bridge.h"
 #include "share_window.h"
+#include "../../shared/ts_capture_diagnostics.h"
 
 #define PLUGIN_API_VERSION 26
 
@@ -41,6 +42,9 @@ static struct TS3Functions ts3Functions;
 static char* g_pluginID = nullptr;
 static std::wstring g_configFile;
 static la::Settings g_settings;
+static la::diag::PluginRecorder g_diagnostics;
+static std::filesystem::path g_diagnosticDirectory;
+static constexpr const char* kDiagnosticEdition="screen";
 // A tab switch can overlap the old and new server's audio callbacks. Never let
 // two callbacks consume the SPSC ring at once; contention skips one frame.
 static std::atomic_flag g_audioCallbackBusy = ATOMIC_FLAG_INIT;
@@ -115,6 +119,7 @@ int ts3plugin_init()
     ts3Functions.getConfigPath(configPath, sizeof(configPath));
 
     std::wstring dir = la::Utf8ToWide(configPath);
+    g_diagnosticDirectory=dir.empty()?std::filesystem::path{}:(std::filesystem::path(dir)/L"LocalAudio-Logs");
     if (dir.empty())
         dir = L".";
     g_configFile = dir + L"\\ts3-localaudio.ini";
@@ -143,18 +148,21 @@ int ts3plugin_init()
     if (g_settings.autoStart && g_settings.HasTarget())
         controller.Start();
 
+    if(!g_diagnosticDirectory.empty())g_diagnostics.enable(&la::diag::runtimeState);
     return 0;
 }
 
 void ts3plugin_shutdown()
 {
     g_pluginStopping=true;
+    g_diagnostics.shutdown(); // flush/close, then join before unloading the DLL
     la::CloseShareWindow();
     la::TS3ScreenShutdown();
     la::CloseConfigDialog(); // Joins the UI worker before any code may be unloaded.
     la::CaptureController::Get().Stop();
     la::CloseDenoiseUi();
     while(g_audioCallbackBusy.test_and_set(std::memory_order_acquire))Sleep(1);
+    g_diagnostics.detachAfterAudioDrain();
     la::ShutdownDenoise();
     g_audioCallbackBusy.clear(std::memory_order_release);
     la::ReleaseDenoiseRuntime();
@@ -211,11 +219,11 @@ void ts3plugin_configure(void* /*handle*/, void* /*qParentWidget*/)
 
 /*********************************** 菜单 ************************************/
 
-enum MenuId { MENU_OPEN_WINDOW = 1, MENU_TOGGLE = 2, MENU_OPEN_CONFIG = 3, MENU_NATIVE_AUDIO = 4, MENU_TUTORIAL = 5 };
+enum MenuId { MENU_OPEN_WINDOW = 1, MENU_TOGGLE = 2, MENU_OPEN_CONFIG = 3, MENU_NATIVE_AUDIO = 4, MENU_TUTORIAL = 5, MENU_LOG_START = 6, MENU_LOG_STOP = 7, MENU_LOG_FOLDER = 8 };
 
 void ts3plugin_initMenus(struct PluginMenuItem*** menuItems, char** menuIcon)
 {
-    const int count = 5;
+    const int count = 8;
     *menuItems = (struct PluginMenuItem**)malloc(sizeof(struct PluginMenuItem*) * (count + 1));
     *menuIcon = nullptr;
 
@@ -225,6 +233,9 @@ void ts3plugin_initMenus(struct PluginMenuItem*** menuItems, char** menuIcon)
         L"本地声音：打开配置文件夹",
         L"本地声音：经典音频设置（兼容模式）…",
         L"LocalAudio：使用教程…",
+        L"LocalAudio：开始记录诊断日志（最多 1 小时）",
+        L"LocalAudio：停止记录诊断日志",
+        L"LocalAudio：打开诊断日志文件夹",
     };
 
     for (int i = 0; i < count; ++i) {
@@ -287,6 +298,34 @@ void ts3plugin_onMenuItemEvent(uint64 serverConnectionHandlerID, enum PluginMenu
             NotifyCurrentTab(L"[本地声音] 已停止转播");
         else if (la::CaptureController::Get().Running())
             NotifyCurrentTab(L"[本地声音] 开始采集：" + g_settings.targetLabel);
+        break;
+    }
+    case MENU_LOG_START: {
+        if(g_pluginStopping.load())break;
+        const auto result=g_diagnostics.start(g_diagnosticDirectory,kDiagnosticEdition,LA_RELEASE_VERSION);
+        using la::diag::Start;
+        if(result==Start::Ok)NotifyCurrentTab(L"[LocalAudio] 诊断日志已开始，最多记录 1 小时；只记录状态和电平，不录音。");
+        else if(result==Start::Already)NotifyCurrentTab(L"[LocalAudio] 诊断日志已在记录，倒计时不变。");
+        else if(result==Start::StorageFull)NotifyCurrentTab(L"[LocalAudio] 日志文件夹已满，请先移走旧日志，再重新开始。");
+        else NotifyCurrentTab(L"[LocalAudio] 无法创建诊断日志，请检查配置目录、磁盘空间和写入权限。");
+        break;
+    }
+    case MENU_LOG_STOP: {
+        const bool was=g_diagnostics.stop();
+        using la::diag::End;
+        const auto last=g_diagnostics.lastEnd();
+        if(last==End::WriteError)NotifyCurrentTab(L"[LocalAudio] 写入诊断日志失败，已停止；可查看已保存的部分。");
+        else if(last==End::Size)NotifyCurrentTab(L"[LocalAudio] 日志已到大小上限并停止。");
+        else if(last==End::Timeout)NotifyCurrentTab(L"[LocalAudio] 已到 1 小时，日志已自动保存。");
+        else if(was)NotifyCurrentTab(L"[LocalAudio] 诊断日志已停止并保存。");
+        else NotifyCurrentTab(L"[LocalAudio] 当前未在记录诊断日志。");
+        break;
+    }
+    case MENU_LOG_FOLDER: {
+        if(g_diagnosticDirectory.empty()||GetFileAttributesW(g_diagnosticDirectory.c_str())==INVALID_FILE_ATTRIBUTES)
+            NotifyCurrentTab(L"[LocalAudio] 尚无日志目录，请先开始记录。");
+        else if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",g_diagnosticDirectory.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            NotifyCurrentTab(L"[LocalAudio] 无法打开文件夹，请在 TeamSpeak 配置目录中查找 LocalAudio-Logs。");
         break;
     }
     case MENU_OPEN_CONFIG: {
@@ -381,10 +420,13 @@ void ts3plugin_onEditCapturedVoiceDataEvent(uint64 serverConnectionHandlerID, sh
     AudioCallbackGuard callbackGuard;
     if(g_pluginStopping.load(std::memory_order_acquire))return;
     const bool mixing = la::State().mixing.load(std::memory_order_relaxed);
+    la::diag::CaptureMeter meter(g_diagnostics,serverConnectionHandlerID,samples,sampleCount,channels,edited,mixing);
 
     /* 先处理人声，再混音乐：顺序反了会把歌当成噪声一起去噪。
        关闭降噪后仍需完成原声到实时直通的过渡。 */
-    if (la::ProcessDenoise(serverConnectionHandlerID, samples, sampleCount, channels))
+    const bool denoiseEdited=la::ProcessDenoise(serverConnectionHandlerID,samples,sampleCount,channels);
+    meter.afterDenoise(denoiseEdited);
+    if (denoiseEdited)
         *edited |= 1;
 
     if (!mixing)
@@ -401,7 +443,7 @@ void ts3plugin_onEditCapturedVoiceDataEvent(uint64 serverConnectionHandlerID, sh
 
     int frames = sampleCount;
     int offset = 0;
-    bool wrote = false;
+    bool changedMusic = false;
 
     while (offset < frames) {
         int want = frames - offset;
@@ -412,31 +454,30 @@ void ts3plugin_onEditCapturedVoiceDataEvent(uint64 serverConnectionHandlerID, sh
         if (got == 0)
             break;
 
+        meter.application(chunk,got);
         for (size_t i = 0; i < got; ++i) {
             currentGain += (targetGain - currentGain) * 0.002f; /* 约 10ms 的平滑，避免咔哒声 */
             int32_t music = (int32_t)lrintf((float)chunk[i] * currentGain);
+            changedMusic |= (music != 0);
             const size_t frameIndex = (size_t)offset + i;
             for (int c = 0; c < channels; ++c) {
                 size_t index = frameIndex * (size_t)channels + (size_t)c;
                 int32_t mixed = (int32_t)samples[index] + music;
-                if (mixed > 32767)
-                    mixed = 32767;
-                else if (mixed < -32768)
-                    mixed = -32768;
+                if (mixed > 32767) { meter.clip(); mixed = 32767; }
+                else if (mixed < -32768) { meter.clip(); mixed = -32768; }
                 samples[index] = (short)mixed;
             }
         }
 
-        wrote = true;
         offset += (int)got;
         if ((int)got < want)
             break;
     }
 
-    if (wrote) {
+    if (changedMusic) {
         la::State().lastMixedTick.store((uint32_t)GetTickCount(), std::memory_order_relaxed);
-        *edited |= 1; /* 告诉客户端：数据被修改过 */
-        if (la::State().forceSend.load(std::memory_order_relaxed))
+        *edited |= 1; // All-zero app packets leave the original mic and flags alone.
+        if (targetGain>0 && la::State().forceSend.load(std::memory_order_relaxed))
             *edited |= 2; /* 请求发送修改后的帧；不绕过客户端/服务器静音 */
     }
 }
@@ -527,6 +568,7 @@ void Ts3TransmitHoldBegin()
     {
         std::lock_guard<std::mutex> lock(g_holdMutex);
         ReleaseHoldLocked();
+        State().programActivity.clear();
         g_holdRequested = true;
     }
     Ts3TransmitHoldTick();
@@ -544,15 +586,20 @@ void Ts3TransmitHoldTick()
         handler = 0;
     g_mixHandler.store(handler, std::memory_order_release);
 
-    if (handler != g_holdHandler || !State().keepMicActive.load())
-        ReleaseHoldLocked();
-    if (!handler || !State().keepMicActive.load()) return;
+    // Only the selected app can request PTT/VAD hold, never noise on the mic.
+    // Observe on the WASAPI producer so playback can reopen a sleeping PTT callback.
+    const bool needHold=State().keepMicActive.load() && State().gain.load()>0 &&
+                        State().programActivity.active(GetTickCount64());
+    if (handler != g_holdHandler || !needHold) ReleaseHoldLocked();
+    if (!handler || !needHold) return;
 
     /* Respect explicit microphone mute. The UI explains that server/client mute wins. */
-    int muted = 0;
-    if (ts3Functions.getClientSelfVariableAsInt &&
-        ts3Functions.getClientSelfVariableAsInt(handler, CLIENT_INPUT_MUTED, &muted) == ERROR_ok && muted)
+    int muted = 1;
+    if (!ts3Functions.getClientSelfVariableAsInt ||
+        ts3Functions.getClientSelfVariableAsInt(handler, CLIENT_INPUT_MUTED, &muted) != ERROR_ok || muted) {
+        ReleaseHoldLocked();
         return;
+    }
 
     if (!g_holdHandler) {
         g_holdHandler = handler;
@@ -578,6 +625,7 @@ void Ts3TransmitHoldTick()
 void Ts3TransmitHoldEnd()
 {
     std::lock_guard<std::mutex> lock(g_holdMutex);
+    State().programActivity.clear();
     g_holdRequested = false;
     g_mixHandler.store(0, std::memory_order_release);
     ReleaseHoldLocked();

@@ -98,6 +98,7 @@ async function nativeMessage(message){
   if(!message||typeof message!=='object')return;
   switch(message.type){
     case 'bootstrap':{
+      $('levelingHint').textContent=!message.connected?'尚未连接频道。':message.channelCodec===5?'当前频道是 Opus Music；TS3 3.5.1 及更新版本对此频道不使用接收端自动音量均衡。':message.channelCodec===4?'当前频道是 Opus Voice；听众的自动音量均衡可能同时改变音乐和人声。如有需要，可请管理员选择 Opus Music。':'未识别为 Opus Music；可在频道信息里查看编码。';
       const previousNetworkTarget=networkTarget(network,automaticTurn);context={...context,...message,peers:Array.isArray(message.peers)?message.peers:[]};session.updateContext(context);network=normalizeNetwork(message.networkConfig||network);automaticStun=Boolean(message.networkConfig?.automaticStun);automaticTurn=Boolean(message.networkConfig?.automaticTurn);const observed=String(message.networkConfig?.observedTargetScope||'');networkObservedScope=/^turn-scope-v1:[a-f0-9]{64}$/.test(observed)?observed:'';
       if(message.networkSaved){
         $('networkDialog').close();

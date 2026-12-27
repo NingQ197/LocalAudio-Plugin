@@ -1,6 +1,6 @@
 # 从源码构建
 
-同一套工具可以生成音频版（`audio`）和屏幕版（`screen`）。插件与安装器的显示版本来自 CMake 的 LA_RELEASE_VERSION；安装器固定数值版本来自 CMake 项目版本。此分支构建 2.5.6-preview.1。
+同一套工具可以生成音频版（`audio`）和屏幕版（`screen`）。插件与安装器的显示版本来自 CMake 的 LA_RELEASE_VERSION；安装器固定数值版本来自 CMake 项目版本。此分支构建 2.5.7-preview。
 
 ## 工具和依赖
 

@@ -29,6 +29,7 @@ function nativeMessage(message){
   if(!message||typeof message!=='object')return;
   switch(message.type){
     case 'bootstrap':{
+      $('levelingHint').textContent=!message.connected?'尚未连接频道。':message.channelCodec===5?'当前频道是 Opus Music；TS3 3.5.1 及更新版本对此频道不使用接收端自动音量均衡。':message.channelCodec===4?'当前频道是 Opus Voice；听众的自动音量均衡可能同时改变音乐和人声。如有需要，可请管理员选择 Opus Music。':'未识别为 Opus Music；可在频道信息里查看编码。';
       context=message;
       if(!audioInitialized&&message.audioSettings){const s=message.audioSettings;for(const key of ['sampleRate','bitDepth'])$(key).value=String(s[key]||0);$('volume').value=Math.max(0,Math.min(200,Number(s.volume??100)));updateVolume();$('keepMicActive').checked=s.keepMicActive!==false&&s.keepMicActive!==0;$('forceSend').checked=s.forceSend!==false&&s.forceSend!==0;choose(s.exe||s.targetExe,s.label||s.targetLabel,{save:false});audioInitialized=true;}
       $('contextLabel').textContent=message.connected?`频道 ${message.channelID}`:'尚未连接 TS 频道';$('contextDot').classList.toggle('live',Boolean(message.connected));if(message.version)$('versionLabel').textContent=`LocalAudio ${message.version} · TeamSpeak 内置插件`;break;}

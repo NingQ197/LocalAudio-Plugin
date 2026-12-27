@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "ring_buffer.h"
+#include "../../shared/share_activity.h"
 
 namespace la {
 
@@ -54,6 +55,7 @@ struct SharedState {
     std::atomic<uint32_t> lastCallbackTick{0}; /* TS3 音频线程最近一次回调的时刻，用于丢弃积压数据 */
 
     /* 采集线程 -> 音频线程 的 48kHz 单声道 s16 数据 */
+    SharedMusicActivity programActivity;  // WASAPI source, never the microphone or screen WebRTC path
     SpscRing ring{1u << 17}; /* 131072 采样 ≈ 2.7 秒 */
 
     std::mutex statusMutex;

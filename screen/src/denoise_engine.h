@@ -22,6 +22,9 @@ private:
 bool InitializeDenoise(const std::wstring& runtime, int model, int strength);
 void ShutdownDenoise();
 DenoiseConfig GetDenoiseConfig();
+// Called only on the serialized TS capture callback after ProcessDenoise.
+struct DenoiseMeter { int loaded=0, wetPercent=0; };
+DenoiseMeter DenoiseMeterSnapshot(uint64_t handler,int channels) noexcept;
 /* 只改运行期状态，不落盘：持久化走 Settings，避免覆盖 ts3-localaudio.ini 里的其它键。 */
 bool SetDenoiseConfig(int model, int strength);
 std::wstring DenoiseStatus();
